@@ -1,0 +1,813 @@
+from typing import List, Optional
+from models import Elevator, Person, Building
+
+
+class Controller:
+    def __init__(self, strategy_name="min_wait"):
+        self.strategy_name = strategy_name
+
+    def set_strategy(self, name: str):
+        self.strategy_name = name
+
+    def assign(self, building: Building):
+        """Распределяет вызовы по лифтам."""
+        for floor, queue in building.waiting_queues.items():
+            if not queue:
+                continue
+
+            # Берем первого человека как представителя вызова с этого этажа
+            person = queue[0]
+
+            # Если кто-то уже едет на этот этаж чтобы забрать людей, пропускаем
+            # (Упрощение: считаем, что лифт заберет всех, если есть место)
+            assigned = False
+            for e in building.elevators:
+                if floor in e.targets and not e.passengers:  # e.passengers check prevents stopping if full logic implies bypass
+                    # Но по ТЗ лифт должен останавливаться.
+                    # Проверяем, едет ли он в ту же сторону, куда хочет человек?
+                    # В данной реализации упростим: если этаж есть в целях, считаем его назначенным.
+                    assigned = True
+                    break
+            if assigned:
+                continue
+
+            best_elevator = self._choose_elevator(building.elevators, floor, person.target)
+            if best_elevator:
+                best_elevator.add_target(floor)
+
+    def _choose_elevator(self, elevators: List[Elevator], origin_floor: int, target_floor: Optional[int]) -> Optional[
+        Elevator]:
+        if self.strategy_name == "min_wait":
+            return self._strategy_min_wait(elevators, origin_floor)
+        elif self.strategy_name == "min_idle":
+            return self._strategy_min_idle(elevators, origin_floor)
+        return elevators[0]
+
+    def _strategy_min_wait(self, elevators: List[Elevator], origin: int) -> Elevator:
+        """Выбирает лифт, который приедет быстрее всего."""
+        best_e = None
+        min_score = float('inf')
+
+        for e in elevators:
+            if len(e.passengers) >= e.capacity:
+                score = float('inf')  # Полный
+            else:
+                distance = abs(e.current_floor - origin)
+                # Штраф, если лифт едет в другую сторону
+                if e.direction == "up" and origin < e.current_floor:
+                    distance += e.current_floor * 2
+                elif e.direction == "down" and origin > e.current_floor:
+                    distance += (20 - e.current_floor) * 2  # примерная эвристика
+
+                score = distance / e.max_speed + len(e.targets) * 2  # +2 сек на каждую остановку
+
+            if score < min_score:
+                min_score = score
+                best_e = e
+        return best_e
+
+    def _strategy_min_idle(self, elevators: List[Elevator], origin: int) -> Elevator:
+        """Минимизация холостого хода: выбираем ближайший или тот, у кого меньше всего поездок."""
+        # Сначала ищем лифты, которые уже едут в попутном направлении
+        candidates = []
+        for e in elevators:
+            if len(e.passengers) >= e.capacity: continue
+            is_on_way_up = e.direction == "up" and e.current_floor <= origin
+            is_on_way_down = e.direction == "down" and e.current_floor >= origin
+            if is_on_way_up or is_on_way_down or e.direction == "idle":
+                candidates.append(e)
+
+        if not candidates:
+            candidates = elevators
+
+        # Из кандидатов выбираем того, кто ближе
+        return min(candidates, key=lambda e: abs(e.current_floor - origin))
+     import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import json
+import time
+from models import Building, Person
+from controller import Controller
+from simulation import Simulation
+
+
+class MainApp:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("Elevator System Simulation")
+        self.root.geometry("1000x700")
+
+        # Defaults
+        self.num_floors = 10
+        self.num_elevators = 3
+
+        self.building = Building(self.num_floors, self.num_elevators)
+        self.controller = Controller()
+        self.sim = Simulation(self.building, self.controller, self.on_sim_update)
+
+        self.setup_ui()
+        self.root.after(100, self.periodic_ui_refresh)  # Fallback timer
+
+    def setup_ui(self):
+        # 1. Top Panel (Config & Controls)
+        top_frame = ttk.Frame(self.root, padding=10)
+        top_frame.pack(fill=tk.X)
+
+        # Config
+        conf_grp = ttk.LabelFrame(top_frame, text="Configuration", padding=5)
+        conf_grp.pack(side=tk.LEFT, padx=5)
+
+        ttk.Label(conf_grp, text="Floors (1-20):").grid(row=0, column=0)
+        self.ent_floors = ttk.Entry(conf_grp, width=5)
+        self.ent_floors.insert(0, str(self.num_floors))
+        self.ent_floors.grid(row=0, column=1)
+
+        ttk.Label(conf_grp, text="Elevators (1-5):").grid(row=1, column=0)
+        self.ent_elevs = ttk.Entry(conf_grp, width=5)
+        self.ent_elevs.insert(0, str(self.num_elevators))
+        self.ent_elevs.grid(row=1, column=1)
+
+        ttk.Button(conf_grp, text="Apply", command=self.apply_config).grid(row=2, column=0, columnspan=2, pady=5)
+
+        # Strategy
+        strat_grp = ttk.LabelFrame(top_frame, text="Strategy", padding=5)
+        strat_grp.pack(side=tk.LEFT, padx=5)
+        self.strat_var = tk.StringVar(value="min_wait")
+        ttk.Radiobutton(strat_grp, text="Min Wait Time", variable=self.strat_var, value="min_wait",
+                        command=self.change_strategy).pack(anchor=tk.W)
+        ttk.Radiobutton(strat_grp, text="Min Idle Moves", variable=self.strat_var, value="min_idle",
+                        command=self.change_strategy).pack(anchor=tk.W)
+
+        # Controls
+        ctrl_grp = ttk.LabelFrame(top_frame, text="Simulation Control", padding=5)
+        ctrl_grp.pack(side=tk.LEFT, padx=5)
+
+        btn_frame = ttk.Frame(ctrl_grp)
+        btn_frame.pack()
+        ttk.Button(btn_frame, text="Start", command=self.start_sim).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Pause", command=self.pause_sim).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Stop", command=self.stop_sim).pack(side=tk.LEFT)
+
+        spd_frame = ttk.Frame(ctrl_grp)
+        spd_frame.pack(pady=5)
+        ttk.Button(spd_frame, text="Speed -", command=self.slow_down).pack(side=tk.LEFT)
+        ttk.Button(spd_frame, text="Speed +", command=self.speed_up).pack(side=tk.LEFT)
+
+        self.lbl_speed = ttk.Label(ctrl_grp, text="x1.0")
+        self.lbl_speed.pack()
+
+        fire_btn = ttk.Button(ctrl_grp, text="FIRE ALARM", command=self.toggle_fire)
+        fire_btn.pack(fill=tk.X, pady=2)
+        self.fire_btn = fire_btn
+
+        # Scenario / Manual Spawn
+        scen_grp = ttk.LabelFrame(top_frame, text="Scenario & Spawn", padding=5)
+        scen_grp.pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(scen_grp, text="Import Scenario", command=self.import_scenario).pack(fill=tk.X)
+        ttk.Button(scen_grp, text="Export Config", command=self.export_config).pack(fill=tk.X)
+
+        man_frame = ttk.Frame(scen_grp)
+        man_frame.pack(pady=5)
+        ttk.Label(man_frame, text="Spawn @ F:").pack(side=tk.LEFT)
+        self.ent_spawn = ttk.Entry(man_frame, width=3)
+        self.ent_spawn.insert(0, "1")
+        self.ent_spawn.pack(side=tk.LEFT)
+        ttk.Button(man_frame, text="Add", command=self.manual_spawn).pack(side=tk.LEFT)
+
+        # 2. Visualization
+        vis_frame = ttk.Frame(self.root)
+        vis_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        self.canvas = tk.Canvas(vis_frame, bg="white")
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # 3. Stats Panel (Right side)
+        stats_frame = ttk.Frame(vis_frame, width=250)
+        stats_frame.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.txt_stats = tk.Text(stats_frame, width=35, state=tk.DISABLED)
+        self.txt_stats.pack(fill=tk.BOTH, expand=True)
+
+        # 4. Status Bar
+        self.status_var = tk.StringVar()
+        self.status_var.set("Ready.")
+        sts_bar = ttk.Label(self.root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W)
+        sts_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+    # --- Actions ---
+    def apply_config(self):
+        if self.sim.is_alive():
+            messagebox.showerror("Error", "Stop simulation first.")
+            return
+        try:
+            nf = int(self.ent_floors.get())
+            ne = int(self.ent_elevs.get())
+            if not (1 <= nf <= 20 and 1 <= ne <= 5):
+                raise ValueError
+            self.num_floors = nf
+            self.num_elevators = ne
+            self.building = Building(nf, ne)
+            self.sim = Simulation(self.building, self.controller, self.on_sim_update)
+            self.draw_canvas()
+            messagebox.showinfo("Info", "Config applied.")
+        except ValueError:
+            messagebox.showerror("Error", "Floors: 1-20, Elevators: 1-5")
+
+    def start_sim(self):
+        self.sim.start_sim()
+        self.status_var.set("Running...")
+
+    def pause_sim(self):
+        self.sim.pause_sim()
+        self.status_var.set("Paused.")
+
+    def stop_sim(self):
+        success = self.sim.stop_sim()
+        if success:
+            self.status_var.set("Stopped.")
+            self.show_final_report()
+            # Re-init sim for next run
+            self.building = Building(self.num_floors, self.num_elevators)
+            self.sim = Simulation(self.building, self.controller, self.on_sim_update)
+            self.draw_canvas()
+        else:
+            messagebox.showwarning("Cannot Stop", "Elevators must be empty and stopped.")
+
+    def change_strategy(self):
+        self.controller.set_strategy(self.strat_var.get())
+
+    def speed_up(self):
+        self.sim.speed_multiplier *= 2.0
+        self.lbl_speed.config(text=f"x{self.sim.speed_multiplier}")
+
+    def slow_down(self):
+        self.sim.speed_multiplier /= 2.0
+        self.lbl_speed.config(text=f"x{self.sim.speed_multiplier}")
+
+    def toggle_fire(self):
+        if not self.sim.fire_alarm:
+            self.sim.trigger_fire()
+            self.fire_btn.config(text="STOP FIRE", style="Accent.TButton")  # Needs theme or ignore style
+        else:
+            self.sim.stop_fire()
+            self.fire_btn.config(text="FIRE ALARM")
+
+    def manual_spawn(self):
+        try:
+            f = int(self.ent_spawn.get())
+            if 1 <= f <= self.num_floors:
+                p = Person(f, time.time())
+                self.building.add_person(p)
+            else:
+                raise ValueError
+        except:
+            pass
+
+    def import_scenario(self):
+        path = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
+        if path:
+            try:
+                with open(path, 'r') as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        self.sim.load_scenario(data)
+                        messagebox.showinfo("Success", "Scenario loaded.")
+            except Exception as e:
+                messagebox.showerror("Error", str(e))
+
+    def export_config(self):
+        path = filedialog.asksaveasfilename(defaultextension=".json")
+        if path:
+            cfg = {
+                "num_floors": self.num_floors,
+                "num_elevators": self.num_elevators
+            }
+            with open(path, 'w') as f:
+                json.dump(cfg, f)
+
+    # --- Visualization ---
+    def on_sim_update(self):
+        # Thread-safe trigger
+        pass
+
+    def periodic_ui_refresh(self):
+        self.draw_canvas()
+        self.update_stats_text()
+
+        sim_time = getattr(self.sim, 'sim_time_accumulator', 0.0)
+        transported = sum(e.people_transported for e in self.building.elevators)
+        self.status_var.set(f"Time: {sim_time:.1f}s | Transported: {transported}")
+
+        self.root.after(100, self.periodic_ui_refresh)
+
+    def update_stats_text(self):
+        self.txt_stats.config(state=tk.NORMAL)
+        self.txt_stats.delete(1.0, tk.END)
+
+        txt = f"Strategy: {self.strat_var.get()}\n\n"
+        txt += "--- Elevators ---\n"
+        for e in self.building.elevators:
+            status = "MOVING" if e.velocity != 0 else ("OPEN" if e.doors_open else "IDLE")
+            dr = "UP" if e.velocity > 0 else ("DOWN" if e.velocity < 0 else "-")
+            txt += f"E{e.id}: F{e.current_floor:.1f} [{dr}] {status}\n"
+            txt += f"    Ppl: {len(e.passengers)}/{e.capacity} | Trgt: {e.targets}\n"
+
+        txt += "\n--- Queues ---\n"
+        for f, q in self.building.waiting_queues.items():
+            if q:
+                txt += f"Floor {f}: {len(q)} waiting\n"
+
+        self.txt_stats.insert(tk.END, txt)
+        self.txt_stats.config(state=tk.DISABLED)
+
+    def draw_canvas(self):
+        self.canvas.delete("all")
+        w = self.canvas.winfo_width()
+        h = self.canvas.winfo_height()
+
+        if w < 10: return
+
+        fh = h / (self.num_floors + 1)  # Floor height
+        ew = w / (self.num_elevators + 2)  # Elevator width (visual)
+
+        # Draw Floors
+        for i in range(self.num_floors):
+            y = h - (i + 1) * fh
+            self.canvas.create_line(0, y, w, y, fill="#ccc")
+            self.canvas.create_text(10, y - 10, text=f"F{i + 1}", anchor=tk.W)
+
+            # Draw Waiting People (circles)
+            q = self.building.waiting_queues.get(i + 1, [])
+            for idx, p in enumerate(q):
+                px = 40 + idx * 10
+                self.canvas.create_oval(px, y - 15, px + 8, y - 7, fill="blue")
+
+        # Draw Elevators
+        for idx, e in enumerate(self.building.elevators):
+            x_center = (idx + 1) * ew + 50
+            y_bottom = h - (e.current_floor - 1) * fh - fh
+            y_top = y_bottom - fh + 5
+
+            # Shaft
+            self.canvas.create_rectangle(x_center - 15, 0, x_center + 15, h, outline="#eee")
+
+            # Cab
+            color = "green" if e.doors_open else "gray"
+            if self.sim.fire_alarm: color = "red"
+
+            # Position interpolation
+            rect_y_bot = h - (e.current_floor - 1) * fh - 5
+            rect_y_top = rect_y_bot - (fh - 10)
+
+            self.canvas.create_rectangle(x_center - 12, rect_y_top, x_center + 12, rect_y_bot, fill=color,
+                                         outline="black")
+            self.canvas.create_text(x_center, (rect_y_top + rect_y_bot) / 2, text=str(len(e.passengers)), fill="white")
+
+    def show_final_report(self):
+        stats = self.sim.get_stats()
+
+        report = "=== FINAL REPORT ===\n\n"
+        report += f"Total Transported: {stats['total_transported']}\n"
+        report += f"Simulation Time: {stats['sim_time']:.2f}s\n"
+        report += f"Fire Alarms: {stats['fire_alarms']} (Duration: {stats['fire_duration']:.1f}s)\n\n"
+
+        report += "Per Elevator Stats:\n"
+        for e in stats['elevators']:
+            idle_pct = (e.empty_trips / e.trips * 100) if e.trips > 0 else 0
+            report += f"E{e.id}: Trips={e.trips}, Idle={idle_pct:.1f}%, Ppl={e.people_transported}\n"
+
+        # Save to file option
+        res = messagebox.askyesno("Report", report + "\n\nSave to JSON?")
+        if res:
+            path = filedialog.asksaveasfilename(defaultextension=".json")
+            if path:
+                # Serialize simple dict
+                out = {
+                    "general": stats,
+                    "elevators": [{"id": e.id, "trips": e.trips, "idle_trips": e.empty_trips} for e in
+                                  stats['elevators']]
+                }
+                with open(path, 'w') as f:
+                    # Remove non-serializable objects from 'stats' before dump if any
+                    del out['general']['elevators']
+                    json.dump(out, f, indent=4)
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    app = MainApp()
+    app.run()
+import time
+import random
+import math
+from typing import List, Dict, Optional
+
+
+class Person:
+    """
+    Модель человека.
+    Жизненный цикл:
+    Created -> Choosing (3s) -> Waiting -> InElevator -> Delivered -> Exiting (3s) -> Gone
+    """
+    _id_counter = 0
+
+    def __init__(self, origin: int, created_at: float):
+        Person._id_counter += 1
+        self.id = Person._id_counter
+        self.origin = origin
+        self.target: Optional[int] = None
+        self.created_at = created_at
+
+        # Timestamps for stats
+        self.decision_time: Optional[float] = None  # Когда выбрал этаж
+        self.enter_time: Optional[float] = None  # Когда вошел в лифт
+        self.delivered_at: Optional[float] = None  # Когда вышел из лифта
+
+        self.state: str = "choosing"  # choosing, waiting, in_elevator, delivered, evacuated
+
+    def choose_target(self, num_floors: int):
+        """Выбор этажа. Не может быть равен текущему."""
+        choices = [f for f in range(1, num_floors + 1) if f != self.origin]
+        if not choices:
+            choices = [1]  # Fallback
+        self.target = random.choice(choices)
+        self.decision_time = time.time()
+        self.state = "waiting"
+
+    def get_wait_time(self) -> float:
+        if self.decision_time and self.enter_time:
+            return self.enter_time - self.decision_time
+        return 0.0
+
+
+class Elevator:
+    """
+    Модель лифта с инкрементальной физикой.
+    """
+
+    def __init__(self, eid: int, capacity: int = 8, max_speed: float = 2.0, max_accel: float = 1.0):
+        self.id = eid
+        self.capacity = capacity
+        self.max_speed = max_speed
+        self.max_accel = max_accel
+
+        self.current_floor: float = 1.0  # float для плавности
+        self.velocity: float = 0.0
+        self.doors_open: bool = False
+
+        self.targets: List[int] = []
+        self.passengers: List[Person] = []
+
+        # Stats
+        self.trips = 0
+        self.empty_trips = 0
+        self.people_transported = 0
+
+        # Logic flags
+        self.direction: str = "idle"  # "up", "down", "idle"
+
+    def add_target(self, floor: int):
+        if floor not in self.targets:
+            self.targets.append(floor)
+            self._sort_targets()
+
+    def clear_targets(self):
+        self.targets.clear()
+
+    def _sort_targets(self):
+        # Сортировка целей в зависимости от текущего направления
+        if self.direction == "up":
+            self.targets.sort()
+        elif self.direction == "down":
+            self.targets.sort(reverse=True)
+        else:
+            # Если стоим, едем к ближайшему
+            self.targets.sort(key=lambda f: abs(self.current_floor - f))
+
+    def update_physics(self, dt: float, floor_height: float = 3.0):
+        """
+        Обновляет позицию и скорость. Возвращает True, если лифт движется.
+        """
+        if self.doors_open:
+            self.velocity = 0.0
+            return False
+
+        if not self.targets:
+            self.velocity = 0.0
+            self.direction = "idle"
+            return False
+
+        target_floor = self.targets[0]
+        target_y = (target_floor - 1) * floor_height
+        current_y = (self.current_floor - 1) * floor_height
+
+        dist = target_y - current_y
+
+        # Определяем желаемое направление
+        if abs(dist) < 0.05:
+            # Приехали
+            self.current_floor = float(target_floor)
+            self.velocity = 0.0
+            return False  # Stopped to open doors
+
+        # Расчет физики: ускорение/торможение
+        direction_sign = 1.0 if dist > 0 else -1.0
+        self.direction = "up" if direction_sign > 0 else "down"
+
+        # Дистанция торможения: v^2 / (2*a)
+        stop_dist = (self.velocity ** 2) / (2 * self.max_accel)
+
+        if abs(dist) <= stop_dist + 0.1:
+            # Пора тормозить
+            accel = -self.max_accel * (1.0 if self.velocity > 0 else -1.0)
+        else:
+            # Можно разгоняться
+            if abs(self.velocity) < self.max_speed:
+                accel = self.max_accel * direction_sign
+            else:
+                accel = 0.0  # Крейсерская скорость
+
+        # v = v0 + at
+        self.velocity += accel * dt
+
+        # Лимит скорости (на всякий случай)
+        if self.velocity > self.max_speed: self.velocity = self.max_speed
+        if self.velocity < -self.max_speed: self.velocity = -self.max_speed
+
+        # x = x0 + vt
+        current_y += self.velocity * dt
+
+        # Обратная конвертация в этажи
+        self.current_floor = (current_y / floor_height) + 1
+        return True
+
+    def open_doors(self):
+        if not self.doors_open:
+            self.doors_open = True
+            # Фиксируем статистику поездки
+            self.trips += 1
+            if not self.passengers:
+                self.empty_trips += 1
+
+    def close_doors(self):
+        self.doors_open = False
+
+
+class Building:
+    def __init__(self, num_floors: int, num_elevators: int):
+        self.num_floors = num_floors
+        self.elevators = [Elevator(i + 1) for i in range(num_elevators)]
+        self.people: List[Person] = []
+        self.waiting_queues: Dict[int, List[Person]] = {f: [] for f in range(1, num_floors + 1)}
+
+    def add_person(self, p: Person):
+        self.people.append(p)
+        # В очередь он попадает только после выбора этажа (через 3 сек)
+import threading
+import time
+import json
+from typing import List, Dict, Any, Optional
+from models import Building, Person
+from controller import Controller
+
+
+class Simulation(threading.Thread):
+    def __init__(self, building: Building, controller: Controller, ui_callback=None):
+        super().__init__(daemon=True)
+        self.building = building
+        self.controller = controller
+        self.ui_callback = ui_callback
+
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()  # Running by default
+        self.lock = threading.RLock()
+
+        self.speed_multiplier = 1.0
+        self.sim_start_time: Optional[float] = None
+        self.last_tick_time: Optional[float] = None
+
+        # Scenario
+        self.scenario: List[Dict] = []
+
+        # Fire Alarm
+        self.fire_alarm = False
+        self.fire_start_time = None
+        self.total_fire_duration = 0.0
+        self.fire_alarms_count = 0
+
+    def load_scenario(self, events: List[Dict]):
+        # Sort by time
+        self.scenario = sorted(events, key=lambda x: x.get('time', 0))
+
+    def run(self):
+        self.sim_start_time = time.time()
+        self.last_tick_time = time.time()
+        scenario_idx = 0
+
+        while not self._stop_event.is_set():
+            self._pause_event.wait()  # Блокирует поток, если пауза
+
+            now = time.time()
+            real_dt = now - self.last_tick_time
+            self.last_tick_time = now
+
+            dt = real_dt * self.speed_multiplier
+            elapsed_sim_time = (now - self.sim_start_time)  # Это реальное время, для сценария надо скейлить?
+            # Упрощение: сценарий выполняется по реальному времени * speed, но сложнее синхронизировать.
+            # Будем считать scenario 'time' как "секунд симуляции". Нам нужен счетчик sim_time.
+
+            if not hasattr(self, 'sim_time_accumulator'):
+                self.sim_time_accumulator = 0.0
+            self.sim_time_accumulator += dt
+
+            with self.lock:
+                # 1. Scenario Events
+                while scenario_idx < len(self.scenario):
+                    ev = self.scenario[scenario_idx]
+                    if ev['time'] <= self.sim_time_accumulator:
+                        self._process_event(ev)
+                        scenario_idx += 1
+                    else:
+                        break
+
+                # 2. Person Logic
+                for p in list(self.building.people):
+                    # Choosing state (3s)
+                    if p.state == "choosing":
+                        if (now - p.created_at) * self.speed_multiplier >= 3.0:
+                            # Исправлено: условие "в течение 3 секунд".
+                            # Здесь мы просто ждем 3 "симуляционных" секунды (примерно)
+                            # Или можно упростить: (now - created) > 3/speed
+                            p.choose_target(self.building.num_floors)
+                            self.building.waiting_queues[p.origin].append(p)
+
+                    # Delivered cleanup (3s existence)
+                    elif p.state == "delivered" and p.delivered_at:
+                        if (now - p.delivered_at) * self.speed_multiplier >= 3.0:
+                            self.building.people.remove(p)
+
+                    # Fire evacuation (3s to disappear)
+                    elif p.state == "evacuated":
+                        # Можно добавить таймер, пока удаляем сразу или через 3 сек
+                        if (
+                                now - p.delivered_at) * self.speed_multiplier >= 3.0:  # delivered_at используется как время эвакуации
+                            self.building.people.remove(p)
+
+                # 3. Elevator Logic
+                if self.fire_alarm:
+                    self._handle_fire_logic(dt, now)
+                else:
+                    self.controller.assign(self.building)
+                    self._handle_normal_elevator_logic(dt, now)
+
+            if self.ui_callback:
+                self.ui_callback()
+
+            # Sleep to save CPU, adjusted by speed
+            time.sleep(max(0.01, 0.05 / max(0.1, self.speed_multiplier)))
+
+    def _process_event(self, ev):
+        action = ev.get('action')
+        if action == 'spawn':
+            count = ev.get('count', 1)
+            floor = ev.get('floor', 1)
+            target = ev.get('target', None)  # Optional logic override
+            for _ in range(count):
+                p = Person(floor, time.time())
+                if target:  # Если в сценарии задан целевой этаж заранее
+                    # Хак: переопределяем логику выбора
+                    # p.state = "choosing" но мы запомним target
+                    pass
+                self.building.add_person(p)
+        elif action == 'fire_start':
+            self.trigger_fire()
+        elif action == 'fire_end':
+            self.stop_fire()
+
+    def _handle_fire_logic(self, dt, now):
+        # Лифты едут на 1 этаж без остановок
+        for e in self.building.elevators:
+            e.clear_targets()
+            e.add_target(1)
+            # Принудительно закрыть двери если не на 1 этаже
+            if e.current_floor != 1 and e.doors_open:
+                e.close_doors()
+
+            moving = e.update_physics(dt)
+
+            if not moving and e.current_floor == 1:
+                e.open_doors()
+                # Evacuate everyone inside
+                for p in list(e.passengers):
+                    p.state = "evacuated"
+                    p.delivered_at = now  # timestamp for removal
+                    e.passengers.remove(p)
+                    self.building.people.remove(p)  # Или переместить в delivered список?
+                    # ТЗ: "Все люди должны исчезнуть через 3 секунды".
+                    # Оставим в self.building.people но пометим evacuated
+                    self.building.people.append(p)
+
+                    # Люди на этажах тоже эвакуируются
+        for floor in self.building.waiting_queues:
+            queue = self.building.waiting_queues[floor]
+            while queue:
+                p = queue.pop()
+                p.state = "evacuated"
+                p.delivered_at = now
+
+    def _handle_normal_elevator_logic(self, dt, now):
+        for e in self.building.elevators:
+            # Physics
+            moving = e.update_physics(dt)
+
+            # Logic when stopped at target
+            if not moving and (e.doors_open or (e.targets and e.targets[0] == int(e.current_floor))):
+                floor = int(e.current_floor)
+                if not e.doors_open:
+                    e.open_doors()
+                    self.door_timer = now  # Start door open timer logic could be added
+
+                # Unload
+                for p in list(e.passengers):
+                    if p.target == floor:
+                        e.passengers.remove(p)
+                        e.people_transported += 1
+                        p.state = "delivered"
+                        p.delivered_at = now
+
+                # Remove floor from targets
+                if floor in e.targets:
+                    e.targets.remove(floor)
+
+                # Load (Кнопка "Ход" нажимается автоматически после посадки)
+                queue = self.building.waiting_queues[floor]
+                # Take people who want to go in the current direction (or any if idle)
+                # Simple logic: take everyone fitting capacity
+                while queue and len(e.passengers) < e.capacity:
+                    p = queue[0]  # Peek
+                    # Check direction match if not idle
+                    # (Упрощение: берем всех, сортировка целей лифта разрулит)
+                    p = queue.pop(0)
+                    p.state = "in_elevator"
+                    p.enter_time = now
+                    e.passengers.append(p)
+                    if p.target:
+                        e.add_target(p.target)
+
+                # Close doors and move (if targets exist)
+                # In a real sim, we'd wait a bit. Here assume instant close after logic for simplicity
+                # OR add a small delay logic variable.
+                e.close_doors()
+
+    # Controls
+    def start_sim(self):
+        if not self.is_alive():
+            self._stop_event.clear()
+            self.start()
+        self.resume_sim()
+
+    def pause_sim(self):
+        self._pause_event.clear()
+
+    def resume_sim(self):
+        self._pause_event.set()
+
+    def stop_sim(self):
+        with self.lock:
+            # Check condition: "Only if all elevators empty and stopped"
+            for e in self.building.elevators:
+                if e.passengers or e.velocity != 0 or e.current_floor != int(e.current_floor):
+                    return False
+            self._stop_event.set()
+            self._pause_event.set()  # Ensure thread wakes up to exit
+            return True
+
+    def trigger_fire(self):
+        with self.lock:
+            if not self.fire_alarm:
+                self.fire_alarm = True
+                self.fire_start_time = time.time()
+                self.fire_alarms_count += 1
+
+    def stop_fire(self):
+        with self.lock:
+            if self.fire_alarm:
+                self.fire_alarm = False
+                if self.fire_start_time:
+                    self.total_fire_duration += time.time() - self.fire_start_time
+                    self.fire_start_time = None
+
+    def get_stats(self):
+        # Collect logic
+        total_transported = sum(e.people_transported for e in self.building.elevators)
+        return {
+            "elevators": self.building.elevators,
+            "total_transported": total_transported,
+            "fire_alarms": self.fire_alarms_count,
+            "fire_duration": self.total_fire_duration,
+            "sim_time": self.sim_time_accumulator if hasattr(self, 'sim_time_accumulator') else 0
+        }

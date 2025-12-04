@@ -1,5 +1,36 @@
 [
   {"time": 2, "action": "spawn", "floor": 1, "count": 3},
-  {"time": 5, "action": "spawn", "floor": 10, "count": 2},
+  {"time": 4, "action": "spawn", "floor": 5, "count": 2},
+  {"time": 6, "action": "spawn", "floor": 10, "count": 4},
+
+  {"time": 8, "action": "spawn", "floor": 3, "count": 5},
+  {"time": 10, "action": "spawn", "floor": 7, "count": 4},
+  {"time": 12, "action": "spawn", "floor": 15, "count": 3},
+
   {"time": 15, "action": "fire_start"},
-  {"time": 25, "action": "fire_end"}
+
+  {"time": 17, "action": "spawn", "floor": 2, "count": 6},
+  {"time": 19, "action": "spawn", "floor": 12, "count": 3},
+
+  {"time": 25, "action": "fire_end"},
+
+  {"time": 28, "action": "spawn", "floor": 8, "count": 4},
+  {"time": 30, "action": "spawn", "floor": 1, "count": 7},
+
+  {"time": 32, "action": "spawn", "floor": 18, "count": 2},
+  {"time": 35, "action": "spawn", "floor": 10, "count": 8},
+
+  {"time": 37, "action": "spawn", "floor": 6, "count": 2},
+
+  {"time": 40, "action": "fire_start"},
+  {"time": 50, "action": "fire_end"},
+
+  {"time": 55, "action": "spawn", "floor": 4, "count": 10},
+  {"time": 58, "action": "spawn", "floor": 13, "count": 5},
+
+  {"time": 60, "action": "spawn", "floor": 19, "count": 4},
+  {"time": 62, "action": "spawn", "floor": 2, "count": 3},
+
+  {"time": 65, "action": "spawn", "floor": 17, "count": 6},
+  {"time": 70, "action": "spawn", "floor": 9, "count": 2}
+]

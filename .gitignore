@@ -208,3 +208,12 @@ __marimo__/
 .DS_Store
 .idea/
 eval*
+# Исключаем папку PyCharm/IntelliJ IDEA
+
+
+# Исключаем файлы macOS
+
+
+# Исключаем ключи и кэш SSH-агента
+eval '$**(ssh-agent -s)**'
+eval '$**(ssh-agent -s)**'.pub

@@ -5,9 +5,22 @@ import time
 from models import Building, Person
 from controller import Controller
 from simulation import Simulation
-
+'''
+    ГРАФИЧЕСКИЙ ИНТЕРФЕЙС ПОЛЬЗОВАТЕЛЯ (GUI)
+    
+    Ответственность:
+    1. Визуализация состояния системы
+    2. Обработка пользовательского ввода
+    3. Отображение статистики
+    4. Управление файлами (импорт/экспорт)
+    5. Настройка параметров системы'''
 
 class MainApp:
+    """
+    Главное окно приложения с графическим интерфейсом.
+    Управляет визуализацией, кнопками и взаимодействием с симуляцией.
+    """
+
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Elevator System Simulation")
@@ -25,6 +38,7 @@ class MainApp:
         self.root.after(100, self.periodic_ui_refresh)  # Fallback timer
 
     def setup_ui(self):
+        """Настраивает графический интерфейс."""
         # 1. Top Panel (Config & Controls)
         top_frame = ttk.Frame(self.root, padding=10)
         top_frame.pack(fill=tk.X)
@@ -72,6 +86,10 @@ class MainApp:
         self.lbl_speed = ttk.Label(ctrl_grp, text="x1.0")
         self.lbl_speed.pack()
 
+        # Автогенерация (добавлено)
+        self.auto_btn = ttk.Button(ctrl_grp, text="Auto Mode: OFF", command=self.toggle_auto_mode)
+        self.auto_btn.pack(fill=tk.X, pady=2)
+
         fire_btn = ttk.Button(ctrl_grp, text="FIRE ALARM", command=self.toggle_fire)
         fire_btn.pack(fill=tk.X, pady=2)
         self.fire_btn = fire_btn
@@ -113,6 +131,7 @@ class MainApp:
 
     # --- Actions ---
     def apply_config(self):
+        """Применяет конфигурацию здания."""
         if self.sim.is_alive():
             messagebox.showerror("Error", "Stop simulation first.")
             return
@@ -127,18 +146,23 @@ class MainApp:
             self.sim = Simulation(self.building, self.controller, self.on_sim_update)
             self.draw_canvas()
             messagebox.showinfo("Info", "Config applied.")
+            # Сброс кнопки автогенерации
+            self.auto_btn.config(text="Auto Mode: OFF")
         except ValueError:
             messagebox.showerror("Error", "Floors: 1-20, Elevators: 1-5")
 
     def start_sim(self):
+        """Запускает симуляцию."""
         self.sim.start_sim()
         self.status_var.set("Running...")
 
     def pause_sim(self):
+        """Ставит симуляцию на паузу."""
         self.sim.pause_sim()
         self.status_var.set("Paused.")
 
     def stop_sim(self):
+        """Останавливает симуляцию."""
         success = self.sim.stop_sim()
         if success:
             self.status_var.set("Stopped.")
@@ -147,29 +171,51 @@ class MainApp:
             self.building = Building(self.num_floors, self.num_elevators)
             self.sim = Simulation(self.building, self.controller, self.on_sim_update)
             self.draw_canvas()
+            # Сброс кнопки автогенерации
+            self.auto_btn.config(text="Auto Mode: OFF")
         else:
             messagebox.showwarning("Cannot Stop", "Elevators must be empty and stopped.")
 
     def change_strategy(self):
+        """Меняет стратегию контроллера."""
         self.controller.set_strategy(self.strat_var.get())
 
     def speed_up(self):
+        """Увеличивает скорость симуляции."""
         self.sim.speed_multiplier *= 2.0
         self.lbl_speed.config(text=f"x{self.sim.speed_multiplier}")
 
     def slow_down(self):
+        """Уменьшает скорость симуляции."""
         self.sim.speed_multiplier /= 2.0
         self.lbl_speed.config(text=f"x{self.sim.speed_multiplier}")
 
+    # Автогенерация (добавлено)
+    def toggle_auto_mode(self):
+        """Включает/выключает режим автогенерации."""
+        if not self.sim.is_alive():
+            messagebox.showwarning("Warning", "Start simulation first to use auto mode.")
+            return
+
+        self.sim.toggle_auto_mode()
+        if self.sim.is_auto_mode():
+            self.auto_btn.config(text="Auto Mode: ON")
+            self.status_var.set("Auto mode ON - people are spawning automatically")
+        else:
+            self.auto_btn.config(text="Auto Mode: OFF")
+            self.status_var.set("Auto mode OFF")
+
     def toggle_fire(self):
+        """Включает/выключает пожарную тревогу."""
         if not self.sim.fire_alarm:
             self.sim.trigger_fire()
-            self.fire_btn.config(text="STOP FIRE", style="Accent.TButton")  # Needs theme or ignore style
+            self.fire_btn.config(text="STOP FIRE")
         else:
             self.sim.stop_fire()
             self.fire_btn.config(text="FIRE ALARM")
 
     def manual_spawn(self):
+        """Вручную создает человека на указанном этаже."""
         try:
             f = int(self.ent_spawn.get())
             if 1 <= f <= self.num_floors:
@@ -181,6 +227,7 @@ class MainApp:
             pass
 
     def import_scenario(self):
+        """Импортирует сценарий из JSON файла."""
         path = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
         if path:
             try:
@@ -193,6 +240,7 @@ class MainApp:
                 messagebox.showerror("Error", str(e))
 
     def export_config(self):
+        """Экспортирует конфигурацию в JSON файл."""
         path = filedialog.asksaveasfilename(defaultextension=".json")
         if path:
             cfg = {
@@ -204,24 +252,36 @@ class MainApp:
 
     # --- Visualization ---
     def on_sim_update(self):
-        # Thread-safe trigger
+        """Callback для обновления UI из симуляции."""
         pass
 
     def periodic_ui_refresh(self):
+        """Периодическое обновление UI."""
         self.draw_canvas()
         self.update_stats_text()
 
         sim_time = getattr(self.sim, 'sim_time_accumulator', 0.0)
         transported = sum(e.people_transported for e in self.building.elevators)
-        self.status_var.set(f"Time: {sim_time:.1f}s | Transported: {transported}")
+
+        status_text = f"Time: {sim_time:.1f}s | Transported: {transported}"
+        if self.sim.is_auto_mode():
+            status_text += " | AUTO MODE"
+        if self.sim.fire_alarm:
+            status_text += " | FIRE ALARM!"
+
+        self.status_var.set(status_text)
 
         self.root.after(100, self.periodic_ui_refresh)
 
     def update_stats_text(self):
+        """Обновляет текстовую статистику."""
         self.txt_stats.config(state=tk.NORMAL)
         self.txt_stats.delete(1.0, tk.END)
 
-        txt = f"Strategy: {self.strat_var.get()}\n\n"
+        txt = f"Strategy: {self.strat_var.get()}\n"
+        txt += f"Auto Mode: {'ON' if self.sim.is_auto_mode() else 'OFF'}\n"
+        txt += f"Fire Alarm: {'ACTIVE' if self.sim.fire_alarm else 'inactive'}\n\n"
+
         txt += "--- Elevators ---\n"
         for e in self.building.elevators:
             status = "MOVING" if e.velocity != 0 else ("OPEN" if e.doors_open else "IDLE")
@@ -238,11 +298,13 @@ class MainApp:
         self.txt_stats.config(state=tk.DISABLED)
 
     def draw_canvas(self):
+        """Рисует здание, лифты и людей на canvas."""
         self.canvas.delete("all")
         w = self.canvas.winfo_width()
         h = self.canvas.winfo_height()
 
-        if w < 10: return
+        if w < 10:
+            return
 
         fh = h / (self.num_floors + 1)  # Floor height
         ew = w / (self.num_elevators + 2)  # Elevator width (visual)
@@ -270,7 +332,8 @@ class MainApp:
 
             # Cab
             color = "green" if e.doors_open else "gray"
-            if self.sim.fire_alarm: color = "red"
+            if self.sim.fire_alarm:
+                color = "red"
 
             # Position interpolation
             rect_y_bot = h - (e.current_floor - 1) * fh - 5
@@ -281,12 +344,14 @@ class MainApp:
             self.canvas.create_text(x_center, (rect_y_top + rect_y_bot) / 2, text=str(len(e.passengers)), fill="white")
 
     def show_final_report(self):
+        """Показывает финальный отчет о симуляции."""
         stats = self.sim.get_stats()
 
         report = "=== FINAL REPORT ===\n\n"
         report += f"Total Transported: {stats['total_transported']}\n"
         report += f"Simulation Time: {stats['sim_time']:.2f}s\n"
-        report += f"Fire Alarms: {stats['fire_alarms']} (Duration: {stats['fire_duration']:.1f}s)\n\n"
+        report += f"Fire Alarms: {stats['fire_alarms']} (Duration: {stats['fire_duration']:.1f}s)\n"
+        report += f"Auto Mode: {'Used' if stats['auto_mode'] else 'Not used'}\n\n"
 
         report += "Per Elevator Stats:\n"
         for e in stats['elevators']:
@@ -300,16 +365,21 @@ class MainApp:
             if path:
                 # Serialize simple dict
                 out = {
-                    "general": stats,
-                    "elevators": [{"id": e.id, "trips": e.trips, "idle_trips": e.empty_trips} for e in
-                                  stats['elevators']]
+                    "general": {
+                        "total_transported": stats['total_transported'],
+                        "simulation_time": stats['sim_time'],
+                        "fire_alarms": stats['fire_alarms'],
+                        "fire_duration": stats['fire_duration'],
+                        "auto_mode": stats['auto_mode']
+                    },
+                    "elevators": [{"id": e.id, "trips": e.trips, "idle_trips": e.empty_trips,
+                                   "people_transported": e.people_transported} for e in stats['elevators']]
                 }
                 with open(path, 'w') as f:
-                    # Remove non-serializable objects from 'stats' before dump if any
-                    del out['general']['elevators']
                     json.dump(out, f, indent=4)
 
     def run(self):
+        """Запускает главный цикл приложения."""
         self.root.mainloop()
 
 
